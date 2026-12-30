@@ -1,4 +1,4 @@
-name: Build APK
+name: Build Meituan APK
 
 on:
   workflow_dispatch:
@@ -6,38 +6,98 @@ on:
     branches:
       - main
       - master
+    paths:
+      - '**.zip'
+      - '.github/workflows/build.yml'
 
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout source
-        uses: actions/checkout@v7
+      # 1. 获取 GitHub 仓库文件
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v6
+      # 2. 配置 Java 环境
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
+      # 3. 配置 Android SDK
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
+        uses: android-actions/setup-android@v3
 
-      - name: Install Android SDK packages
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      # 4. 安装 Android SDK 组件
+      - name: Install Android SDK
+        run: |
+          yes | sdkmanager --licenses || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Set up Gradle 8.9
-        uses: gradle/actions/setup-gradle@v6
+      # 5. 自动解压源码 ZIP
+      - name: Extract source ZIP
+        shell: bash
+        run: |
+          ZIP_FILE="MeituanOrderWatcher_custom_filters_v0.2.zip"
+
+          if [ ! -f "$ZIP_FILE" ]; then
+            echo "ERROR: Source ZIP not found!"
+            exit 1
+          fi
+
+          mkdir -p unpacked
+
+          unzip -q "$ZIP_FILE" -d unpacked
+
+          SETTINGS_FILE=$(find unpacked -type f \
+            -name "settings.gradle.kts" -print -quit)
+
+          if [ -z "$SETTINGS_FILE" ]; then
+            echo "ERROR: Cannot find settings.gradle.kts"
+            exit 1
+          fi
+
+          PROJECT_DIR="${SETTINGS_FILE%/settings.gradle.kts}"
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+          echo "Project found at: $PROJECT_DIR"
+
+      # 6. 配置 Gradle 8.9
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
+      # 7. 自动编译 APK
       - name: Build APK
-        run: gradle --no-daemon :app:assembleDebug
+        run: |
+          gradle --no-daemon \
+            -p "$PROJECT_DIR" \
+            :app:assembleDebug
 
+      # 8. 检查编译结果
+      - name: Check APK
+        run: |
+          APK="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
+
+          if [ ! -f "$APK" ]; then
+            echo "ERROR: APK was not generated!"
+            exit 1
+          fi
+
+          mkdir -p output
+          cp "$APK" output/app-debug.apk
+
+          echo "APK build successful!"
+
+      # 9. 上传 APK 下载文件
       - name: Upload APK
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v4
         with:
           name: Meituan-OrderWatcher-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: output/app-debug.apk
           if-no-files-found: error
+          retention-days: 7
